@@ -1,0 +1,88 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model Room {
+  id            String        @id @default(uuid())
+  roomCode      String        @unique @map("room_code")
+  title         String
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+  facilitatorId String?       @map("facilitator_id")
+  participants  Participant[]
+  rounds        VotingRound[]
+  stories       Story[]
+
+  @@map("rooms")
+}
+
+model Participant {
+  id          String   @id @default(uuid())
+  roomId      String   @map("room_id")
+  room        Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  displayName String   @map("display_name")
+  joinedAt    DateTime @default(now()) @map("joined_at")
+  votes       Vote[]
+
+  @@map("participants")
+}
+
+enum RoundStatus {
+  VOTING
+  REVEALED
+  COMPLETED
+}
+
+model VotingRound {
+  id        String      @id @default(uuid())
+  roomId    String      @map("room_id")
+  room      Room        @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  title     String
+  status    RoundStatus @default(VOTING)
+  createdAt DateTime    @default(now()) @map("created_at")
+  votes     Vote[]
+  storyId   String?     @map("story_id")
+  story     Story?      @relation(fields: [storyId], references: [id], onDelete: Cascade)
+
+  @@map("voting_rounds")
+}
+
+model Vote {
+  id            String      @id @default(uuid())
+  roundId       String      @map("round_id")
+  votingRound   VotingRound @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  participantId String      @map("participant_id")
+  participant   Participant @relation(fields: [participantId], references: [id], onDelete: Cascade)
+  value         String      // Story point value (e.g. "1", "2", "3", "5", "8", "13")
+  votedAt       DateTime    @default(now()) @map("voted_at")
+
+  @@unique([roundId, participantId])
+  @@map("votes")
+}
+
+enum StoryStatus {
+  PENDING
+  ESTIMATING
+  ESTIMATED
+}
+
+model Story {
+  id              String        @id @default(uuid())
+  roomId          String        @map("room_id")
+  room            Room          @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  title           String
+  description     String?
+  status          StoryStatus   @default(PENDING)
+  estimate        Int?
+  azureWorkItemId String?       @map("azure_work_item_id")
+  order           Int           @default(0)
+  createdAt       DateTime      @default(now()) @map("created_at")
+  rounds          VotingRound[]
+
+  @@map("stories")
+}

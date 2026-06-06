@@ -1,0 +1,45 @@
+version: "3.8"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: wealthai-postgres
+    environment:
+      POSTGRES_USER: wealthai_user
+      POSTGRES_PASSWORD: wealthai_password
+      POSTGRES_DB: wealthai_sprint_planner
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wealthai_user -d wealthai_sprint_planner"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+      target: dev
+    container_name: wealthai-app
+    ports:
+      - "3000:3000"
+    environment:
+      - DATABASE_URL=postgresql://wealthai_user:wealthai_password@postgres:5432/wealthai_sprint_planner?schema=public
+      - NODE_ENV=development
+      - PORT=3000
+      - NEXT_PUBLIC_SOCKET_URL=http://localhost:3000
+      - ALLOWED_ORIGINS=http://localhost:3000
+    volumes:
+      - .:/app
+      - /app/node_modules
+      - /app/.next
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
