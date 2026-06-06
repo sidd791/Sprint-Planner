@@ -32,6 +32,7 @@ import {
   Sparkles,
   ChevronLeft,
   ChevronRight,
+  Zap,
 } from "lucide-react";
 
 const ESTIMATION_CARDS: VoteValue[] = ["1", "2", "3", "5", "8", "13"];
@@ -42,7 +43,37 @@ interface FloatingEmoji {
   id: string;
   emoji: string;
   x: number;
+  y: number;
 }
+
+const gradients = [
+  "from-pink-500 to-rose-500",
+  "from-purple-600 to-indigo-600",
+  "from-blue-500 to-cyan-500",
+  "from-emerald-500 to-teal-500",
+  "from-amber-500 to-orange-500",
+  "from-fuchsia-600 to-pink-600",
+];
+
+const getAvatarGradient = (name: string) => {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) {
+    hash = name.charCodeAt(i) + ((hash << 5) - hash);
+  }
+  const index = Math.abs(hash) % gradients.length;
+  return gradients[index];
+};
+
+const getSeatPosition = (index: number, total: number) => {
+  if (total === 0) return { x: 50, y: 50 };
+  const angle = (index / total) * 2 * Math.PI - Math.PI / 2; // start from top (12 o'clock)
+  const rx = 36; // horizontal radius percentage
+  const ry = 26; // vertical radius percentage
+  return {
+    x: 50 + rx * Math.cos(angle),
+    y: 50 + ry * Math.sin(angle),
+  };
+};
 
 interface Particle {
   id: string;
@@ -86,19 +117,6 @@ function RoomContent({ params }: RoomProps) {
   const chatEndRef = useRef<HTMLDivElement>(null);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Reaction receiver animation mapper
-  const handleReactionReceived = useCallback((participantId: string, reaction: string) => {
-    const newEmoji: FloatingEmoji = {
-      id: Math.random().toString(),
-      emoji: reaction,
-      x: Math.random() * 80 + 10, // Random percentage
-    };
-    setFloatingEmojis((prev) => [...prev, newEmoji]);
-    setTimeout(() => {
-      setFloatingEmojis((prev) => prev.filter((e) => e.id !== newEmoji.id));
-    }, 2000);
-  }, []);
-
   // Instantiating hook with active reaction callbacks
   const {
     isConnected,
@@ -111,6 +129,38 @@ function RoomContent({ params }: RoomProps) {
     chatMessages,
     setRoomState,
   } = usePlannerStore();
+
+  const [showRecapModal, setShowRecapModal] = useState(false);
+  const [sessionSeconds, setSessionSeconds] = useState(0);
+
+  // Session duration timer
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setSessionSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  // Reaction receiver animation mapper
+  const handleReactionReceived = useCallback(
+    (participantId: string, reaction: string) => {
+      const pIndex = participants.findIndex((p) => p.id === participantId);
+      const seat = pIndex !== -1 ? getSeatPosition(pIndex, participants.length) : { x: 50, y: 50 };
+
+      const newEmoji: FloatingEmoji = {
+        id: Math.random().toString(),
+        emoji: reaction,
+        x: seat.x,
+        y: seat.y,
+      };
+      setFloatingEmojis((prev) => [...prev, newEmoji]);
+      setTimeout(() => {
+        setFloatingEmojis((prev) => prev.filter((e) => e.id !== newEmoji.id));
+      }, 2000);
+    },
+    [participants]
+  );
+
   const socketActions = useRoom(roomCode, displayName, handleReactionReceived);
 
   // Sync user's session cache on mount
@@ -166,6 +216,7 @@ function RoomContent({ params }: RoomProps) {
         setTimeout(() => setShowCelebration(false), 5000);
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRound?.status]);
 
   const triggerParticleExplosion = () => {
@@ -384,6 +435,32 @@ function RoomContent({ params }: RoomProps) {
   const stats = getStatistics();
   const estimatingStory = stories.find((s) => s.status === "ESTIMATING");
 
+  const votesValues = activeRound?.votes
+    ? activeRound.votes.map((v) => parseFloat(v.value || "")).filter((v) => !isNaN(v))
+    : [];
+  const minVote = votesValues.length > 0 ? Math.min(...votesValues) : 0;
+  const maxVote = votesValues.length > 0 ? Math.max(...votesValues) : 0;
+  const isHighVariance =
+    activeRound?.status === "REVEALED" && stats.consensusStatus.includes("High");
+
+  const getRecapStats = () => {
+    const estimatedStories = stories.filter((s) => s.status === "ESTIMATED");
+    const totalEstimated = estimatedStories.length;
+    const estimates = estimatedStories.map((s) => s.estimate || 0).filter((e) => e > 0);
+    const avgEstimate =
+      estimates.length > 0
+        ? parseFloat((estimates.reduce((sum, e) => sum + e, 0) / estimates.length).toFixed(1))
+        : 0;
+    const consensusCount = estimatedStories.filter((s) => (s.estimate || 0) > 0).length;
+    const consensusRate =
+      totalEstimated > 0 ? Math.round((consensusCount / totalEstimated) * 100) : 0;
+    return {
+      totalEstimated,
+      avgEstimate,
+      consensusRate,
+    };
+  };
+
   if (!displayName) {
     return (
       <div className="min-h-screen flex flex-col bg-background text-foreground justify-center items-center relative">
@@ -426,12 +503,21 @@ function RoomContent({ params }: RoomProps) {
           {floatingEmojis.map((e) => (
             <motion.div
               key={e.id}
-              initial={{ y: "100vh", opacity: 0, scale: 0.5 }}
-              animate={{ y: "-10vh", opacity: [0, 1, 1, 0], scale: [0.5, 1.5, 1.5, 0.5] }}
-              exit={{ opacity: 0 }}
+              initial={{ opacity: 0, scale: 0.5, y: 0, x: 0 }}
+              animate={{
+                y: -80,
+                x: Math.random() * 40 - 20,
+                opacity: [0, 1, 1, 0],
+                scale: [0.5, 1.3, 1.3, 0.5],
+              }}
               transition={{ duration: 2, ease: "easeOut" }}
-              style={{ left: `${e.x}%` }}
-              className="absolute text-5xl"
+              style={{
+                position: "absolute",
+                left: `${e.x}%`,
+                top: `${e.y}%`,
+                transform: "translate(-50%, -50%)",
+              }}
+              className="absolute text-4xl z-50 pointer-events-none select-none"
             >
               {e.emoji}
             </motion.div>
@@ -518,6 +604,112 @@ function RoomContent({ params }: RoomProps) {
               >
                 Close Dashboard
               </button>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+      {/* Session Recap Modal Overlay */}
+      <AnimatePresence>
+        {showRecapModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="glass-panel w-full max-w-2xl p-8 rounded-[36px] border border-border/40 shadow-2xl space-y-6"
+            >
+              <div className="text-center space-y-2">
+                <div className="inline-flex p-3 bg-primary/10 rounded-full text-primary mb-2">
+                  <Award className="h-6 w-6" />
+                </div>
+                <h3 className="text-2xl font-black text-foreground">Sprint Workspace Recap</h3>
+                <p className="text-muted text-xs">
+                  Summary report of the current planning session.
+                </p>
+              </div>
+
+              {/* Summary Stats Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <div className="bg-secondary/40 p-4 rounded-2xl border border-border/20 text-center space-y-1">
+                  <span className="text-[10px] text-muted uppercase font-black tracking-wider">
+                    Stories
+                  </span>
+                  <span className="block text-2xl font-black text-foreground">
+                    {stories.filter((s) => s.status === "ESTIMATED").length}
+                  </span>
+                </div>
+                <div className="bg-secondary/40 p-4 rounded-2xl border border-border/20 text-center space-y-1">
+                  <span className="text-[10px] text-muted uppercase font-black tracking-wider">
+                    Consensus Rate
+                  </span>
+                  <span className="block text-2xl font-black text-emerald-500">
+                    {getRecapStats().consensusRate}%
+                  </span>
+                </div>
+                <div className="bg-secondary/40 p-4 rounded-2xl border border-border/20 text-center space-y-1">
+                  <span className="text-[10px] text-muted uppercase font-black tracking-wider">
+                    Avg Estimate
+                  </span>
+                  <span className="block text-2xl font-black text-primary">
+                    {getRecapStats().avgEstimate} pts
+                  </span>
+                </div>
+                <div className="bg-secondary/40 p-4 rounded-2xl border border-border/20 text-center space-y-1">
+                  <span className="text-[10px] text-muted uppercase font-black tracking-wider">
+                    Duration
+                  </span>
+                  <span className="block text-2xl font-black text-accent">
+                    {Math.floor(sessionSeconds / 60)}m {sessionSeconds % 60}s
+                  </span>
+                </div>
+              </div>
+
+              {/* Story estimation details list */}
+              <div className="space-y-3">
+                <h4 className="text-xs font-bold text-muted uppercase tracking-wider">
+                  Estimated Items Log
+                </h4>
+                <div className="bg-secondary/30 rounded-2xl border border-border/20 p-4 max-h-48 overflow-y-auto space-y-2.5">
+                  {stories.filter((s) => s.status === "ESTIMATED").length === 0 ? (
+                    <div className="text-center text-xs text-muted py-6">
+                      No stories estimated in this session yet.
+                    </div>
+                  ) : (
+                    stories
+                      .filter((s) => s.status === "ESTIMATED")
+                      .map((story) => (
+                        <div
+                          key={story.id}
+                          className="flex justify-between items-center text-xs border-b border-border/10 pb-2 last:border-0 last:pb-0"
+                        >
+                          <span className="font-bold text-foreground max-w-[70%] truncate">
+                            {story.title}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className="bg-emerald-500/10 text-emerald-500 px-2 py-0.5 rounded font-black">
+                              {story.estimate} pts
+                            </span>
+                            {story.azureWorkItemId && (
+                              <span className="text-[10px] font-mono text-primary font-bold">
+                                Azure Pushed
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))
+                  )}
+                </div>
+              </div>
+
+              {/* Footer Buttons */}
+              <div className="flex gap-4">
+                <button
+                  onClick={() => setShowRecapModal(false)}
+                  className="w-full bg-secondary hover:bg-secondary/80 text-foreground border border-border/40 py-3.5 rounded-xl font-bold transition-all text-sm"
+                >
+                  Return to Workspace
+                </button>
+              </div>
             </motion.div>
           </div>
         )}
@@ -682,7 +874,27 @@ function RoomContent({ params }: RoomProps) {
               </div>
             </div>
 
-            <div className="flex items-center gap-3 w-full sm:w-auto">
+            <div className="flex items-center gap-4 flex-wrap w-full sm:w-auto">
+              {/* Figma-style overlapping avatars */}
+              <div className="flex -space-x-2 overflow-hidden items-center mr-1">
+                {participants.map((p) => {
+                  const isSelf = p.displayName === displayName;
+                  const gradient = getAvatarGradient(p.displayName);
+                  return (
+                    <motion.div
+                      key={p.id}
+                      initial={{ scale: 0, x: -10 }}
+                      animate={{ scale: 1, x: 0 }}
+                      exit={{ scale: 0, x: -10 }}
+                      className={`h-8 w-8 rounded-full border-2 border-background flex items-center justify-center text-[10px] font-black text-white bg-gradient-to-br ${gradient} cursor-default select-none shadow-md`}
+                      title={`${p.displayName}${isSelf ? " (You)" : ""}`}
+                    >
+                      {p.displayName.slice(0, 2).toUpperCase()}
+                    </motion.div>
+                  );
+                })}
+              </div>
+
               {/* Radial countdown timer */}
               {timer && timer.isActive ? (
                 <div className="flex items-center gap-2 bg-primary/10 border border-primary/20 px-3 py-1.5 rounded-xl text-primary font-bold">
@@ -742,6 +954,17 @@ function RoomContent({ params }: RoomProps) {
                   <Copy className="h-4 w-4" />
                 )}
               </button>
+
+              {isFacilitator && (
+                <button
+                  onClick={() => setShowRecapModal(true)}
+                  className="p-2.5 bg-red-500/10 hover:bg-red-500/20 text-red-500 border border-red-500/20 rounded-xl transition-all font-bold text-xs flex items-center gap-1.5"
+                  title="End Session Recap"
+                >
+                  <LogOut className="h-4 w-4" />
+                  <span className="hidden md:inline">End Session</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -749,8 +972,8 @@ function RoomContent({ params }: RoomProps) {
           <div className="grid md:grid-cols-3 gap-6">
             {/* Left/Middle: Estimation panel */}
             <div className="md:col-span-2 space-y-6">
-              {/* Backlog Item Card */}
-              <div className="glass-panel rounded-3xl p-6 border border-border/40 shadow-glass-card">
+              {/* Backlog Story Card */}
+              <div className="glass-panel rounded-3xl p-6 border border-border/40 shadow-premium-card">
                 <div>
                   <span className="text-[10px] font-black text-primary uppercase tracking-widest">
                     Backlog Item
@@ -762,126 +985,358 @@ function RoomContent({ params }: RoomProps) {
                     {estimatingStory?.description || "No description set."}
                   </p>
                 </div>
+              </div>
 
-                {/* Vote Selection Cards */}
-                {activeRound && activeRound.status === "VOTING" && (
-                  <div className="mt-8 border-t border-border/20 pt-6">
-                    <p className="text-muted text-xs mb-4">Choose your point card:</p>
-                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
-                      {ESTIMATION_CARDS.map((cardValue) => {
-                        const isSelected = currentVote === cardValue;
-                        return (
-                          <motion.button
-                            key={cardValue}
-                            data-testid={`card-${cardValue}`}
-                            onClick={() => handleVoteSelect(cardValue)}
-                            whileHover={{ scale: 1.05, y: -4 }}
-                            whileTap={{ scale: 0.95 }}
-                            className={`aspect-[3/4] rounded-2xl flex flex-col justify-between p-3.5 border font-black text-lg transition-all ${
-                              isSelected
-                                ? "bg-primary text-white border-primary shadow-lg shadow-primary/20"
-                                : "bg-card/50 text-foreground border-border hover:border-primary/50 hover:bg-card"
-                            }`}
+              {/* Collaborative Planning Table */}
+              <div className="glass-panel rounded-[32px] p-6 border border-border/40 shadow-premium-card relative w-full aspect-[1.4/1] md:aspect-[1.8/1] flex items-center justify-center overflow-hidden bg-slate-500/5 dark:bg-slate-500/5 min-h-[360px] md:min-h-[420px]">
+                {/* The Central Physical Table */}
+                <motion.div
+                  layout
+                  className={`w-[60%] h-[50%] bg-gradient-to-br from-card to-card/65 border border-border/40 rounded-[64px] shadow-2xl flex flex-col items-center justify-center p-6 z-10 transition-all ${
+                    activeRound?.status === "REVEALED" && stats.consensusStatus.includes("Achieved")
+                      ? "shadow-glow-emerald border-emerald-500/30"
+                      : activeRound?.status === "REVEALED" && stats.consensusStatus.includes("High")
+                        ? "shadow-glow-red border-red-500/20"
+                        : "shadow-premium-card"
+                  }`}
+                >
+                  {/* Inside Table: Timer, Vote Progress or revealed stats */}
+                  {activeRound && activeRound.status === "VOTING" && (
+                    <div className="relative flex items-center justify-center w-24 h-24">
+                      {timer && timer.isActive ? (
+                        <>
+                          <svg className="w-24 h-24 transform -rotate-90 absolute">
+                            <circle
+                              cx="48"
+                              cy="48"
+                              r="38"
+                              fill="transparent"
+                              className="stroke-muted/10"
+                              strokeWidth="6"
+                            />
+                            <motion.circle
+                              cx="48"
+                              cy="48"
+                              r="38"
+                              fill="transparent"
+                              className={`transition-colors duration-300 ${timer.secondsLeft <= 10 ? "stroke-red-500 shadow-glow-red" : "stroke-primary"}`}
+                              strokeWidth="6"
+                              strokeDasharray={2 * Math.PI * 38}
+                              animate={{
+                                strokeDashoffset:
+                                  2 *
+                                  Math.PI *
+                                  38 *
+                                  (1 - timer.secondsLeft / timer.durationSeconds),
+                              }}
+                              transition={{ duration: 0.5, ease: "linear" }}
+                            />
+                          </svg>
+                          <div
+                            className={`flex flex-col items-center justify-center text-center absolute ${timer.secondsLeft <= 10 ? "text-red-500 animate-clock-tick font-black" : "text-foreground font-bold"}`}
                           >
-                            <span className="text-left text-[10px] opacity-50">{cardValue}</span>
-                            <span className="text-center text-xl">{cardValue}</span>
-                            <span className="text-right text-[10px] opacity-50">{cardValue}</span>
-                          </motion.button>
+                            <span className="text-lg font-mono font-black">
+                              {Math.floor(timer.secondsLeft / 60)}:
+                              {String(timer.secondsLeft % 60).padStart(2, "0")}
+                            </span>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <svg className="w-24 h-24 transform -rotate-90 absolute">
+                            <circle
+                              cx="48"
+                              cy="48"
+                              r="38"
+                              fill="transparent"
+                              className="stroke-muted/10"
+                              strokeWidth="6"
+                            />
+                            <circle
+                              cx="48"
+                              cy="48"
+                              r="38"
+                              fill="transparent"
+                              className="stroke-primary"
+                              strokeWidth="6"
+                              strokeDasharray={2 * Math.PI * 38}
+                              strokeDashoffset={
+                                2 *
+                                Math.PI *
+                                38 *
+                                (1 -
+                                  participants.filter(
+                                    (p) =>
+                                      activeRound.votes.find((v) => v.participantId === p.id)
+                                        ?.hasVoted
+                                  ).length /
+                                    (participants.length || 1))
+                              }
+                            />
+                          </svg>
+                          <div className="flex flex-col items-center justify-center text-center absolute">
+                            <span className="text-xl font-black text-foreground">
+                              {
+                                participants.filter(
+                                  (p) =>
+                                    activeRound.votes.find((v) => v.participantId === p.id)
+                                      ?.hasVoted
+                                ).length
+                              }
+                              <span className="text-xs text-muted-foreground font-normal">
+                                /{participants.length}
+                              </span>
+                            </span>
+                            <span className="text-[8px] text-muted uppercase font-bold tracking-widest mt-0.5">
+                              VOTED
+                            </span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {activeRound && activeRound.status === "REVEALED" && (
+                    <div className="text-center space-y-2">
+                      <span className="text-[10px] font-black uppercase tracking-widest text-primary">
+                        {stats.consensusStatus}
+                      </span>
+                      <div className="flex gap-4 justify-center items-center mt-2">
+                        <div>
+                          <div className="text-[10px] text-muted font-bold">AVG</div>
+                          <div className="text-xl font-extrabold text-foreground">
+                            {stats.average}
+                          </div>
+                        </div>
+                        <div className="w-px h-8 bg-border/40" />
+                        <div>
+                          <div className="text-[10px] text-muted font-bold">MEDIAN</div>
+                          <div className="text-xl font-extrabold text-foreground">
+                            {stats.median}
+                          </div>
+                        </div>
+                        <div className="w-px h-8 bg-border/40" />
+                        <div>
+                          <div className="text-[10px] text-muted font-bold">MODE</div>
+                          <div className="text-xl font-extrabold text-foreground">{stats.mode}</div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </motion.div>
+
+                {/* Card Pile Stack in the center (VOTING state only) */}
+                {activeRound && activeRound.status === "VOTING" && (
+                  <div className="absolute inset-0 pointer-events-none flex items-center justify-center z-10">
+                    <AnimatePresence>
+                      {participants.map((p, idx) => {
+                        const vote = activeRound.votes.find((v) => v.participantId === p.id);
+                        if (!vote?.hasVoted) return null;
+                        const rotateVal = (idx * 13 - 15) % 25;
+                        const xVal = (idx * 3 - 6) % 15;
+                        const yVal = (idx * -2.5) % 10;
+                        return (
+                          <motion.div
+                            key={p.id}
+                            layoutId={`card-${p.id}`}
+                            style={{ position: "absolute", x: xVal, y: yVal, rotate: rotateVal }}
+                            transition={{ type: "spring", stiffness: 220, damping: 20 }}
+                            className="w-10 h-14 bg-gradient-to-br from-primary to-primary-foreground border-2 border-primary/20 rounded-xl shadow-lg flex items-center justify-center cursor-default z-10"
+                          >
+                            <Zap className="h-4 w-4 text-white/50 fill-white/20 animate-pulse" />
+                          </motion.div>
                         );
                       })}
-                    </div>
+                    </AnimatePresence>
                   </div>
                 )}
 
-                {/* Post-Reveal Analytics Block */}
-                {activeRound && activeRound.status === "REVEALED" && (
-                  <motion.div
-                    initial={{ opacity: 0, scale: 0.98 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    className="mt-8 border-t border-border/20 pt-6 space-y-6"
-                  >
-                    <div className="grid grid-cols-3 gap-4">
-                      <div className="bg-secondary/40 p-4 rounded-xl border border-border/20 text-center">
-                        <span className="text-[10px] text-muted uppercase font-bold tracking-wider">
-                          Average
-                        </span>
-                        <span className="block text-2xl font-black text-primary mt-1">
-                          {stats.average}
-                        </span>
-                      </div>
-                      <div className="bg-secondary/40 p-4 rounded-xl border border-border/20 text-center">
-                        <span className="text-[10px] text-muted uppercase font-bold tracking-wider">
-                          Median
-                        </span>
-                        <span className="block text-2xl font-black text-accent mt-1">
-                          {stats.median}
-                        </span>
-                      </div>
-                      <div className="bg-secondary/40 p-4 rounded-xl border border-border/20 text-center">
-                        <span className="text-[10px] text-muted uppercase font-bold tracking-wider">
-                          Mode
-                        </span>
-                        <span className="block text-2xl font-black text-foreground mt-1">
-                          {stats.mode}
-                        </span>
-                      </div>
-                    </div>
+                {/* Participant Seats around the Table */}
+                <div className="absolute inset-0 pointer-events-none">
+                  <AnimatePresence>
+                    {participants.map((p, idx) => {
+                      const seat = getSeatPosition(idx, participants.length);
+                      const vote = activeRound?.votes.find((v) => v.participantId === p.id);
+                      const hasVoted = vote?.hasVoted;
+                      const voteValue = vote?.value;
+                      const isSelf = p.displayName === displayName;
+                      const isTyping = p.isTyping;
+                      const isVoting = activeRound?.status === "VOTING" && !hasVoted;
 
-                    <div className="flex justify-between items-center p-4 bg-secondary/30 rounded-xl border border-border/20 text-xs">
-                      <span className="text-muted-foreground font-semibold">Consensus Status:</span>
-                      <span
-                        className={`font-black ${
-                          stats.consensusStatus.includes("Achieved")
-                            ? "text-emerald-500"
-                            : stats.consensusStatus.includes("Variance")
-                              ? "text-amber-500"
-                              : "text-muted"
-                        }`}
-                      >
-                        {stats.consensusStatus}
-                      </span>
-                    </div>
+                      let avatarBorderClass = "border-2 border-background shadow-md";
+                      if (isTyping) {
+                        avatarBorderClass =
+                          "border-2 border-indigo-500 shadow-glow-indigo animate-pulse";
+                      } else if (hasVoted) {
+                        avatarBorderClass = "border-2 border-emerald-500 shadow-glow-emerald";
+                      } else if (isVoting) {
+                        avatarBorderClass = "border-2 border-primary/60 animate-pulse";
+                      }
 
-                    {/* Chart Distributions */}
-                    <div>
-                      <h4 className="text-xs font-bold text-muted uppercase tracking-wider mb-3">
-                        Vote Distribution
-                      </h4>
-                      <div className="space-y-2">
-                        {ESTIMATION_CARDS.map((card) => {
-                          const count = stats.distribution[card] || 0;
-                          const pct =
-                            activeRound.votes.length > 0
-                              ? (count / activeRound.votes.length) * 100
-                              : 0;
-                          return (
-                            <div key={card} className="flex items-center gap-3 text-xs">
-                              <span className="font-bold w-6">{card}</span>
-                              <div className="flex-1 bg-secondary/40 h-2.5 rounded-full overflow-hidden">
+                      const grad = getAvatarGradient(p.displayName);
+
+                      return (
+                        <motion.div
+                          key={p.id}
+                          initial={{ scale: 0, opacity: 0 }}
+                          animate={{ scale: 1, opacity: 1 }}
+                          exit={{ scale: 0, opacity: 0 }}
+                          style={{
+                            position: "absolute",
+                            left: `${seat.x}%`,
+                            top: `${seat.y}%`,
+                            transform: "translate(-50%, -50%)",
+                          }}
+                          className="flex flex-col items-center gap-1.5 z-20 pointer-events-auto"
+                        >
+                          {/* Active card flyback during reveal */}
+                          {hasVoted && activeRound?.status === "REVEALED" && (
+                            <motion.div
+                              layoutId={`card-${p.id}`}
+                              className="w-10 h-14 relative mb-1.5 cursor-default z-30 perspective-1000"
+                            >
+                              <motion.div
+                                style={{ transformStyle: "preserve-3d" }}
+                                initial={{ rotateY: 0 }}
+                                animate={{ rotateY: 180 }}
+                                transition={{ duration: 0.6 }}
+                                className="w-full h-full relative preserve-3d"
+                              >
                                 <div
-                                  style={{ width: `${pct}%` }}
-                                  className="bg-primary h-full rounded-full transition-all"
-                                />
+                                  style={{ backfaceVisibility: "hidden" }}
+                                  className="absolute inset-0 bg-primary/20 border border-primary/40 rounded-xl flex items-center justify-center font-bold text-primary backface-hidden"
+                                >
+                                  <Zap className="h-4 w-4 fill-current opacity-40" />
+                                </div>
+                                <div
+                                  style={{
+                                    backfaceVisibility: "hidden",
+                                    transform: "rotateY(180deg)",
+                                  }}
+                                  className={`absolute inset-0 text-white rounded-xl flex items-center justify-center font-black text-base shadow border backface-hidden ${
+                                    isHighVariance &&
+                                    (voteValue === String(minVote) || voteValue === String(maxVote))
+                                      ? "bg-red-500 border-red-600 animate-bounce"
+                                      : "bg-primary border-primary"
+                                  }`}
+                                >
+                                  {voteValue || "-"}
+                                </div>
+                              </motion.div>
+                            </motion.div>
+                          )}
+
+                          <div
+                            className={`relative h-12 w-12 rounded-full flex items-center justify-center text-sm font-extrabold text-white bg-gradient-to-br ${grad} ${avatarBorderClass} transition-all duration-300`}
+                          >
+                            {p.displayName.slice(0, 2).toUpperCase()}
+                            {hasVoted && activeRound?.status === "VOTING" && (
+                              <div className="absolute -top-1 -right-1 h-5 w-5 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow shadow-emerald-500/30 border border-background">
+                                <Check className="h-3 w-3" />
+                                <span>Voted</span>
                               </div>
-                              <span className="w-8 text-right text-muted-foreground font-semibold">
-                                {count} votes
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </motion.div>
-                )}
+                            )}
+                            {isTyping && (
+                              <div className="absolute -bottom-1 -right-1 h-4 w-4 rounded-full bg-indigo-500 flex items-center justify-center shadow border border-background animate-bounce">
+                                <MessageSquare className="h-2 w-2 text-white fill-white/10" />
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex flex-col items-center">
+                            <span className="text-[10px] font-black text-foreground bg-card/90 backdrop-blur px-2.5 py-0.5 rounded-full border border-border/40 shadow-sm max-w-[85px] truncate">
+                              {p.displayName} {isSelf && "(You)"}
+                            </span>
+                          </div>
+                        </motion.div>
+                      );
+                    })}
+                  </AnimatePresence>
+                </div>
               </div>
 
-              {/* Facilitator Operations controls */}
+              {/* Card Selection Deck (Satisfying card hover and tap interaction) */}
+              {activeRound && activeRound.status === "VOTING" && (
+                <div className="glass-panel rounded-3xl p-6 border border-border/40 shadow-premium-card">
+                  <p className="text-muted text-xs mb-4 font-bold uppercase tracking-wider">
+                    Choose your point card:
+                  </p>
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
+                    {ESTIMATION_CARDS.map((cardValue) => {
+                      const isSelected = currentVote === cardValue;
+                      return (
+                        <motion.button
+                          key={cardValue}
+                          data-testid={`card-${cardValue}`}
+                          onClick={() => handleVoteSelect(cardValue)}
+                          whileHover={{ y: -16, scale: 1.08, rotate: 2 }}
+                          whileTap={{ scale: 0.95 }}
+                          animate={{
+                            y: isSelected ? -24 : 0,
+                            scale: isSelected ? 1.15 : 1,
+                            boxShadow: isSelected
+                              ? "0 20px 25px -5px rgba(59, 130, 246, 0.4), 0 0 25px 5px rgba(59, 130, 246, 0.2)"
+                              : "0 4px 6px -1px rgba(0, 0, 0, 0.05)",
+                          }}
+                          transition={{ type: "spring", stiffness: 300, damping: 18 }}
+                          className={`aspect-[3/4] rounded-2xl flex flex-col justify-between p-3.5 border font-black text-lg transition-all ${
+                            isSelected
+                              ? "bg-primary text-white border-primary z-30"
+                              : "bg-card/50 text-foreground border-border hover:border-primary/50 hover:bg-card z-10"
+                          }`}
+                        >
+                          <span className="text-left text-[10px] opacity-50">{cardValue}</span>
+                          <span className="text-center text-2xl">{cardValue}</span>
+                          <span className="text-right text-[10px] opacity-50">{cardValue}</span>
+                        </motion.button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Post-Reveal Distribution Summary Chart */}
+              {activeRound && activeRound.status === "REVEALED" && (
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.98 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  className="glass-panel rounded-3xl p-6 border border-border/40 shadow-premium-card space-y-6"
+                >
+                  <h4 className="text-xs font-black text-muted uppercase tracking-wider">
+                    Vote Distribution
+                  </h4>
+                  <div className="space-y-3">
+                    {ESTIMATION_CARDS.map((card) => {
+                      const count = stats.distribution[card] || 0;
+                      const pct =
+                        activeRound.votes.length > 0 ? (count / activeRound.votes.length) * 100 : 0;
+                      return (
+                        <div key={card} className="flex items-center gap-3 text-xs">
+                          <span className="font-bold w-6">{card}</span>
+                          <div className="flex-1 bg-secondary/40 h-3 rounded-full overflow-hidden border border-border/10">
+                            <motion.div
+                              initial={{ width: 0 }}
+                              animate={{ width: `${pct}%` }}
+                              transition={{ duration: 0.8, ease: "easeOut" }}
+                              className="bg-primary h-full rounded-full"
+                            />
+                          </div>
+                          <span className="w-8 text-right text-muted-foreground font-bold">
+                            {count} votes
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </motion.div>
+              )}
+
+              {/* Facilitator Operations Actions */}
               {isFacilitator && activeRound && (
-                <div className="glass-panel rounded-3xl p-6 border border-border/40 shadow-glass-card space-y-6">
+                <div className="glass-panel rounded-3xl p-6 border border-border/40 shadow-premium-card space-y-6">
                   <h3 className="text-xs font-black uppercase tracking-wider text-muted">
                     Facilitator Actions
                   </h3>
-
                   <div className="flex flex-wrap gap-4">
                     {activeRound.status === "VOTING" && (
                       <button
@@ -903,7 +1358,6 @@ function RoomContent({ params }: RoomProps) {
                     )}
                   </div>
 
-                  {/* Final estimation choice steps */}
                   {activeRound.status === "REVEALED" && (
                     <div className="border-t border-border/20 pt-6 space-y-4">
                       <div className="flex justify-between items-center text-xs">
@@ -914,7 +1368,6 @@ function RoomContent({ params }: RoomProps) {
                           {stats.suggested} pts
                         </span>
                       </div>
-
                       <div className="space-y-3">
                         <label className="block text-xs font-bold text-muted uppercase tracking-wider">
                           Finalize Story Estimate Point
@@ -930,8 +1383,6 @@ function RoomContent({ params }: RoomProps) {
                             </button>
                           ))}
                         </div>
-
-                        {/* Push to Azure board button */}
                         {estimatingStory?.estimate !== null && (
                           <div className="pt-4 border-t border-border/20 flex gap-3">
                             <button
@@ -954,93 +1405,10 @@ function RoomContent({ params }: RoomProps) {
               )}
             </div>
 
-            {/* Right side: participants checklist */}
+            {/* Right side: Chat and emoji panels */}
             <div className="space-y-6">
-              <div className="glass-panel rounded-3xl p-6 border border-border/40 shadow-glass-card">
-                <h3 className="text-xs font-black uppercase tracking-wider text-muted mb-6 flex items-center gap-2">
-                  <Users className="h-4 w-4" />
-                  <span>Developers Presence ({participants.length})</span>
-                </h3>
-
-                <div className="space-y-3">
-                  {participants.map((p) => {
-                    const vote = activeRound?.votes.find((v) => v.participantId === p.id);
-                    const hasVoted = vote?.hasVoted;
-                    const value = vote?.value;
-                    const isSelf = p.displayName === displayName;
-
-                    return (
-                      <div
-                        key={p.id}
-                        className="flex justify-between items-center p-3 rounded-2xl bg-card border border-border/20"
-                      >
-                        <div className="flex items-center gap-3">
-                          <div className="h-9 w-9 bg-primary/10 rounded-xl flex items-center justify-center text-xs font-black text-primary uppercase shadow-sm">
-                            {p.displayName.slice(0, 2)}
-                          </div>
-                          <div>
-                            <span className="font-bold text-sm text-foreground">
-                              {p.displayName}{" "}
-                              {isSelf && (
-                                <span className="text-xs text-primary font-bold">(You)</span>
-                              )}
-                            </span>
-                            {p.isTyping && (
-                              <span className="block text-[10px] text-primary animate-pulse font-semibold">
-                                typing...
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Voted checkmarks card flip */}
-                        <div>
-                          {activeRound?.status === "VOTING" ? (
-                            hasVoted ? (
-                              <div className="h-8 px-3 rounded-lg bg-emerald-500/10 text-emerald-500 flex items-center justify-center text-xs font-bold gap-1">
-                                <Check className="h-3.5 w-3.5" />
-                                <span>Voted</span>
-                              </div>
-                            ) : (
-                              <div className="h-8 px-3 rounded-lg bg-secondary/50 text-muted-foreground flex items-center justify-center text-xs">
-                                Thinking...
-                              </div>
-                            )
-                          ) : (
-                            <div className="w-8 h-10">
-                              <motion.div
-                                style={{ transformStyle: "preserve-3d" }}
-                                animate={{ rotateY: activeRound?.status === "REVEALED" ? 180 : 0 }}
-                                transition={{ duration: 0.6 }}
-                                className="relative w-full h-full"
-                              >
-                                <div
-                                  style={{ backfaceVisibility: "hidden" }}
-                                  className="absolute inset-0 bg-primary/10 border border-primary/20 rounded-xl flex items-center justify-center font-bold text-primary"
-                                >
-                                  {hasVoted ? "✓" : "?"}
-                                </div>
-                                <div
-                                  style={{
-                                    backfaceVisibility: "hidden",
-                                    transform: "rotateY(180deg)",
-                                  }}
-                                  className="absolute inset-0 bg-primary text-white border border-primary rounded-xl flex items-center justify-center font-extrabold text-sm"
-                                >
-                                  {value || "-"}
-                                </div>
-                              </motion.div>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Real-time Emoji Reactions Panel */}
-              <div className="glass-panel rounded-3xl p-4 border border-border/40 flex justify-between">
+              {/* Emoji floating reactions control */}
+              <div className="glass-panel rounded-3xl p-4 border border-border/40 shadow-premium-card flex justify-between">
                 {EMOJI_REACTIONS.map((emo) => (
                   <button
                     key={emo}
